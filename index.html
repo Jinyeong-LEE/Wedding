@@ -158,6 +158,17 @@ details[open] summary::after{transform:rotate(-135deg)}
 footer{padding-block:64px 48px;text-align:center;font-size:13px;color:var(--mute);line-height:1.7}
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 28px);transform:translateX(-50%);background:rgba(47,58,72,.92);color:#fff;font-size:13px;padding:9px 18px;border-radius:999px;z-index:60;white-space:nowrap}
 
+/* guestbook */
+textarea{width:100%;border:1px solid var(--line);border-radius:6px;padding:11px 12px;font:inherit;font-size:15px;background:#fff;color:var(--ink);resize:vertical;line-height:1.7}
+.gb-list{display:grid;gap:10px;margin-top:28px;text-align:left}
+.gb-item{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.gb-item header{display:flex;justify-content:space-between;gap:10px;align-items:baseline;margin-bottom:4px}
+.gb-item strong{font-size:14px}
+.gb-item time{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.gb-item p{margin:0;font-size:14px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
+.gb-empty{color:var(--mute);font-size:14px;text-align:center;padding:12px 0}
+.primary:disabled{opacity:.6;cursor:default}
+
 @media (prefers-reduced-motion:no-preference){
   .rise{animation:rise .9s ease-out both}
   @keyframes rise{from{transform:translateY(10px);opacity:.4}to{transform:none;opacity:1}}
@@ -280,10 +291,26 @@ footer{padding-block:64px 48px;text-align:center;font-size:13px;color:var(--mute
         <div class="stepper"><button type="button" id="minus" aria-label="인원 줄이기">−</button><output id="ppl">1 명</output><button type="button" id="plus" aria-label="인원 늘리기">+</button></div>
         <p class="hint">본인을 포함한 인원이에요.</p>
       </div>
-      <button class="primary" type="submit">전달하기</button>
+      <button class="primary" type="submit" id="rsBtn">전달하기</button>
       <p class="hint" id="rsErr" hidden style="color:var(--blush);text-align:center">성함을 입력해 주세요.</p>
     </form>
     <div class="done" id="rsDone" hidden></div>
+  </section>
+
+  <!-- GUESTBOOK -->
+  <section class="wrap" id="guestbook">
+    <p class="script">Guest Book</p>
+    <h2>방명록</h2>
+    <p class="mute" style="font-size:14px">두 사람에게 축하의 한마디를 남겨 주세요.</p>
+    <form id="gbForm" novalidate>
+      <div><label class="lb" for="gb-name">이름</label><input type="text" id="gb-name" maxlength="20" placeholder="이름을 입력해 주세요" autocomplete="name"></div>
+      <div><label class="lb" for="gb-msg">메시지</label><textarea id="gb-msg" maxlength="300" rows="4" placeholder="축하 메시지를 남겨 주세요"></textarea><p class="hint" style="text-align:right"><span id="gb-cnt">0</span> / 300</p></div>
+      <input type="text" id="gb-hp" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
+      <button class="primary" type="submit" id="gbBtn">남기기</button>
+      <p class="hint" id="gbErr" hidden style="color:var(--blush);text-align:center"></p>
+    </form>
+    <div class="gb-list" id="gbList" aria-live="polite"></div>
+    <button class="btn-line" type="button" id="gbMore" hidden>더보기</button>
   </section>
 
   <!-- CONTACT & ACCOUNTS: 계좌가 없는 칸은 '계좌 정보 준비 중'으로 두었어요. 채울 때 계좌 버튼(data-copy)도 함께 추가 -->
@@ -419,25 +446,94 @@ document.getElementById('copyAddr').onclick=()=>copy(document.getElementById('ad
 document.getElementById('copyLink').onclick=()=>copy(location.href.split('#')[0],'링크를');
 document.querySelectorAll('[data-scroll]').forEach(b=>b.onclick=()=>document.getElementById(b.dataset.scroll).scrollIntoView({behavior:'smooth'}));
 
-/* RSVP (아직 저장되지 않음) */
+/* ===== 참석 여부 · 방명록 저장 (구글 시트) =====
+   Apps Script 웹 앱 주소를 아래 따옴표 안에 붙여 넣으세요. 비어 있으면 저장되지 않습니다. */
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbykJ-FKEs14x2CiHRxev_D5PJN1wEXSbFf_8JjY-oWy5wvToxPFq2ckTPSNki_fi112wA/exec';
+
+async function send(payload){
+  if(!SCRIPT_URL) throw new Error('not-configured');
+  await fetch(SCRIPT_URL,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload)});
+}
+const clean=v=>String(v||'').replace(/[<>&]/g,'').trim();
+
+/* RSVP */
 let n=1; const ppl=document.getElementById('ppl');
 const setN=v=>{n=Math.max(1,Math.min(10,v));ppl.textContent=`${n} 명`;};
 document.getElementById('minus').onclick=()=>setN(n-1);
 document.getElementById('plus').onclick=()=>setN(n+1);
 document.querySelectorAll('input[name=go]').forEach(r=>r.onchange=()=>document.getElementById('countWrap').hidden=document.getElementById('go-n').checked);
-document.getElementById('rsvp').addEventListener('submit',e=>{
+document.getElementById('rsvp').addEventListener('submit',async e=>{
   e.preventDefault();
-  const name=document.getElementById('rs-name').value.trim().replace(/[<>&]/g,'');
-  const err=document.getElementById('rsErr');
-  if(!name){err.hidden=false;document.getElementById('rs-name').focus();return;}
-  err.hidden=true;
+  const nameRaw=document.getElementById('rs-name').value.trim();
+  const err=document.getElementById('rsErr'), btn=document.getElementById('rsBtn');
+  if(!nameRaw){err.textContent='성함을 입력해 주세요.';err.hidden=false;document.getElementById('rs-name').focus();return;}
+  err.hidden=true; btn.disabled=true; btn.textContent='전달 중…';
+  const name=clean(nameRaw);
   const side=document.querySelector('input[name=side]:checked').value;
   const yes=document.getElementById('go-y').checked;
+  try{
+    await send({type:'rsvp',side,attend:yes?'참석':'불참',name,count:yes?n:0});
+  }catch(_){
+    err.textContent='전달하지 못했어요. 잠시 후 다시 시도해 주세요.'; err.hidden=false;
+    btn.disabled=false; btn.textContent='전달하기'; return;
+  }
   document.getElementById('rsvp').hidden=true;
   const done=document.getElementById('rsDone'); done.hidden=false;
-  done.innerHTML = yes ? `<b>${name}</b>님 (${side}, ${n}명)<br>참석 의사를 확인했어요. 그날 뵙겠습니다.`
+  done.innerHTML = yes ? `<b>${name}</b>님 (${side}, ${n}명)<br>참석 의사를 전달했어요. 그날 뵙겠습니다.`
                        : `<b>${name}</b>님, 알려주셔서 감사합니다.<br>보내주신 마음 소중히 간직할게요.`;
 });
+
+/* 방명록 */
+const gbList=document.getElementById('gbList'), gbMore=document.getElementById('gbMore');
+const GB_PAGE=5; let gbItems=[], gbShown=GB_PAGE;
+function renderGB(msg){
+  gbList.textContent='';
+  if(msg||!gbItems.length){const d=document.createElement('p');d.className='gb-empty';d.textContent=msg||'첫 번째 축하 메시지를 남겨 주세요.';gbList.appendChild(d);gbMore.hidden=true;return;}
+  gbItems.slice(0,gbShown).forEach(it=>{
+    const a=document.createElement('article');a.className='gb-item';
+    const h=document.createElement('header');
+    const st=document.createElement('strong');st.textContent=it.name;
+    const t=document.createElement('time');t.textContent=it.time||'';
+    h.append(st,t);
+    const p=document.createElement('p');p.textContent=it.message;
+    a.append(h,p);gbList.appendChild(a);
+  });
+  gbMore.hidden=gbShown>=gbItems.length;
+}
+async function loadGB(){
+  if(!SCRIPT_URL){renderGB();return;}
+  try{
+    const r=await fetch(SCRIPT_URL+'?action=guestbook');
+    const j=await r.json(); gbItems=Array.isArray(j.items)?j.items:[]; renderGB();
+  }catch(_){renderGB('방명록을 불러오지 못했어요. 잠시 후 다시 열어 주세요.');}
+}
+gbMore.onclick=()=>{gbShown+=GB_PAGE;renderGB();};
+const gbMsg=document.getElementById('gb-msg');
+gbMsg.addEventListener('input',()=>document.getElementById('gb-cnt').textContent=gbMsg.value.length);
+document.getElementById('gbForm').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const err=document.getElementById('gbErr'), btn=document.getElementById('gbBtn');
+  const name=clean(document.getElementById('gb-name').value), message=gbMsg.value.trim();
+  const fail=m=>{err.textContent=m;err.hidden=false;};
+  if(document.getElementById('gb-hp').value) return;
+  if(!name) return fail('이름을 입력해 주세요.');
+  if(!message) return fail('메시지를 입력해 주세요.');
+  let last=0; try{last=+localStorage.getItem('gbLast')||0;}catch(_){}
+  if(Date.now()-last<30000) return fail('잠시 후 다시 남겨 주세요.');
+  err.hidden=true; btn.disabled=true; btn.textContent='남기는 중…';
+  try{
+    await send({type:'guestbook',name,message});
+  }catch(_){
+    fail('남기지 못했어요. 잠시 후 다시 시도해 주세요.'); btn.disabled=false; btn.textContent='남기기'; return;
+  }
+  try{localStorage.setItem('gbLast',String(Date.now()));}catch(_){}
+  const d=new Date(), pad=x=>String(x).padStart(2,'0');
+  gbItems.unshift({name,message,time:`${d.getFullYear()}.${pad(d.getMonth()+1)}.${pad(d.getDate())}`});
+  gbShown=Math.max(gbShown,GB_PAGE); renderGB();
+  document.getElementById('gb-name').value=''; gbMsg.value=''; document.getElementById('gb-cnt').textContent='0';
+  btn.disabled=false; btn.textContent='남기기'; say('방명록을 남겼어요');
+});
+loadGB();
 </script>
 </body>
 </html>
